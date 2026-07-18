@@ -126,3 +126,20 @@ def get_document_service() -> DocumentService:
         settings=get_settings(),
         processing_service=get_processing_service(),
     )
+
+
+def get_gemini_service() -> "GeminiService":
+    """Construct and return a GeminiService with the configured API key and model."""
+    from app.services.gemini.service import GeminiService
+    return GeminiService(settings=get_settings())
+
+
+def get_rag_service() -> "RAGService":
+    """Construct and return a RAGService with retrieval and Gemini dependencies."""
+    from app.services.rag.service import RAGService
+    return RAGService(
+        settings=get_settings(),
+        retrieval_service=get_retrieval_service(),
+        gemini_service=get_gemini_service(),
+    )
+

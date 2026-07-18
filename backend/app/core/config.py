@@ -44,6 +44,11 @@ class Settings(BaseSettings):
     LLM_PROVIDER: str = ""
     GEMINI_API_KEY: str = ""
 
+    # Gemini AI
+    GOOGLE_API_KEY: str = ""
+    GEMINI_MODEL: str = "gemini-2.0-flash"
+    GEMINI_TEMPERATURE: float = 0.3
+
     # Chunking
     CHUNK_SIZE: int = 512
     CHUNK_OVERLAP: int = 50

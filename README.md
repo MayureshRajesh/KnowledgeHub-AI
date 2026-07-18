@@ -12,7 +12,8 @@ knowledgehub-ai/
 │   │   ├── api/
 │   │   │   └── routes/
 │   │   │       ├── documents.py        # Document CRUD + processing endpoints
-│   │   │       └── search.py           # Semantic retrieval search endpoint
+│   │   │       ├── search.py           # Semantic retrieval search endpoint
+│   │   │       └── chat.py             # AI chat (RAG) endpoint
 │   │   ├── core/
 │   │   │   ├── config.py               # Settings (env-var driven)
 │   │   │   └── logging.py              # Structured logging setup
@@ -46,6 +47,12 @@ knowledgehub-ai/
 │   │   │   │   │   └── sentence_transformer.py  # SentenceTransformer impl
 │   │   │   │   └── service.py          # Embedding service
 │   │   │   ├── llm_provider/           # LLM provider abstraction (future)
+│   │   │   ├── gemini/                 # Reusable Gemini API client
+│   │   │   │   └── service.py          # Gemini wrapper (generate text)
+│   │   │   ├── rag/                    # RAG chat pipeline
+│   │   │   │   ├── models.py           # ChatRequest, ChatSource, ChatResponse
+│   │   │   │   ├── prompt_builder.py   # Grounded prompt construction
+│   │   │   │   └── service.py          # RAG orchestrator (retrieve → prompt → generate)
 │   │   │   ├── retrieval/              # Semantic retrieval package
 │   │   │   │   ├── exceptions.py       # Retrieval exceptions
 │   │   │   │   ├── models.py           # Search models (Request, Result, Response)
@@ -78,6 +85,8 @@ knowledgehub-ai/
 | **DocumentProcessingService** | Full pipeline coordinator: extract → clean → chunk → embed → store in ChromaDB. |
 | **VectorStoreService** | ChromaDB interface: manages collection life cycle, adds chunk embeddings, searches nearest neighbors, deletes document vectors. |
 | **RetrievalService** | High-level query executor: embeds search term, queries vector store, handles score mappings, and applies threshold filters. |
+| **GeminiService** | Reusable Gemini API wrapper. Any service (RAG, summarizer, title generator) can depend on it. |
+| **RAGService** | Orchestrates retrieval-augmented generation: retrieve chunks → build prompt → call Gemini → return grounded answer with citations. |
 | **ExtractionService** | Text extraction facade. Picks extractor by format, runs cleaning. |
 | **PDFExtractor** | Extracts page-by-page text from PDFs using PyMuPDF. |
 | **DOCXExtractor** | Extracts paragraphs from DOCX files using python-docx. |
@@ -93,28 +102,28 @@ knowledgehub-ai/
 
 ### Document Processing Pipeline
 
-```
-Upload → Extract (PyMuPDF/DOCX) → Clean → Chunk → Generate Embeddings → Store in ChromaDB → Ready
+```mermaid
+flowchart TD
+    A["📄 Upload"] --> B["📝 Extract"]
+    B --> C["✂️ Chunk"]
+    C --> D["🧠 Embed"]
+    D --> E[("ChromaDB")]
 ```
 
 Documents are marked as **READY** only after successfully traversing the entire processing pipeline and indexing into the vector store.
 
 ---
 
-### Semantic Query Flow
+### AI Chat Pipeline
 
-```
-User Query
-    ↓
-Generate Query Embedding (EmbeddingService)
-    ↓
-Semantic Search (VectorStoreService - ChromaDB)
-    ↓
-Map Distances to Similarity Scores (Cosine space: 1 - distance)
-    ↓
-Filter by threshold & document ID
-    ↓
-Return sorted matched chunks (FastAPI endpoint)
+```mermaid
+flowchart TD
+    A["❓ Question"] --> B["🧠 Embed Query"]
+    B --> C[("Semantic Search")]
+    C --> D["📚 Top K Chunks"]
+    D --> E["🔧 Prompt Builder"]
+    E --> F["✨ Gemini"]
+    F --> G["💬 Grounded Answer"]
 ```
 
 ---
@@ -176,7 +185,10 @@ Each chunk is stored in a configurable ChromaDB collection containing:
    | `VECTOR_DB_PATH`     | `./storage/chromadb` | Local persistent directory for ChromaDB  |
    | `VECTOR_COLLECTION_NAME`| `knowledgehub`    | ChromaDB collection name                 |
    | `TOP_K_RESULTS`      | `5`                  | Default count of search matches to return |
-   | `SIMILARITY_THRESHOLD`| `0.5`                | Default minimum similarity score [0.0 - 1.0]|
+   | `SIMILARITY_THRESHOLD`| `0.5`               | Default minimum similarity score [0.0 - 1.0]|
+   | `GOOGLE_API_KEY`     | `""`                 | Google Gemini API key                    |
+   | `GEMINI_MODEL`       | `gemini-2.0-flash`   | Gemini model identifier                  |
+   | `GEMINI_TEMPERATURE` | `0.3`                | Generation temperature (lower = more factual) |
 
 5. **Run the server:**
    ```bash
@@ -296,6 +308,56 @@ curl -X DELETE http://localhost:8000/api/v1/documents/{document_id}
 }
 ```
 
+### 5. AI Chat (RAG)
+
+Ask a question and get a grounded answer using retrieved document context:
+
+```bash
+curl -X POST http://localhost:8000/api/v1/chat \
+  -H "Content-Type: application/json" \
+  -d '{
+    "question": "What is the leadership policy?",
+    "top_k": 5
+  }'
+```
+
+**Response** (`200 OK`):
+```json
+{
+  "answer": "According to ISO/IEC 27001, top management shall establish an information security policy...",
+  "sources": [
+    {
+      "document": "ISO27001.pdf",
+      "page": 5,
+      "score": 0.91
+    },
+    {
+      "document": "ISO27001.pdf",
+      "page": 6,
+      "score": 0.88
+    }
+  ],
+  "retrieved_chunks": 5,
+  "confidence": 0.90,
+  "retrieval_time_ms": 62.3,
+  "generation_time_ms": 612.5,
+  "processing_time_ms": 674.8
+}
+```
+
+**Empty Retrieval Response:**
+```json
+{
+  "answer": "I couldn't find relevant information in the uploaded documents.",
+  "sources": [],
+  "retrieved_chunks": 0,
+  "confidence": null,
+  "retrieval_time_ms": 45.2,
+  "generation_time_ms": 0.0,
+  "processing_time_ms": 45.2
+}
+```
+
 ---
 
 ## Error Handling
@@ -304,8 +366,11 @@ curl -X DELETE http://localhost:8000/api/v1/documents/{document_id}
 |--------|------------|-------------|
 | `400`  | `VALIDATION_ERROR` | Empty, oversized, or unsupported upload formats. |
 | `400`  | `SEARCH_ERROR` | Empty query parameter passed to search endpoint. |
+| `400`  | — | Empty question passed to chat endpoint. |
 | `404`  | `NOT_FOUND` | Requested document ID was not found. |
 | `404`  | `COLLECTION_NOT_FOUND` | ChromaDB collection does not exist yet. |
 | `422`  | `EXTRACTION_ERROR` | Text extraction pipeline parsing failed. |
 | `500`  | `STORAGE_ERROR` | Local disk write failure. |
 | `500`  | `VECTOR_STORAGE_ERROR` | ChromaDB database read/write failures. |
+| `502`  | — | Gemini API request failed. |
+| `503`  | — | Gemini API request timed out. |

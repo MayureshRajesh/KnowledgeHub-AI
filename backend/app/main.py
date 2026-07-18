@@ -12,6 +12,7 @@ from fastapi.responses import JSONResponse
 
 from app.api.routes.documents import router as document_router
 from app.api.routes.search import router as search_router
+from app.api.routes.chat import router as chat_router
 from app.core.config import get_settings
 from app.core.logging import setup_logging, get_logger
 from app.middleware.cors import setup_cors
@@ -82,6 +83,7 @@ setup_cors(app)
 # Routes
 app.include_router(document_router)
 app.include_router(search_router)
+app.include_router(chat_router)
 
 
 # ---------------------------------------------------------------------------
